@@ -1,45 +1,60 @@
 import bcrypt from 'bcrypt'
-import type { Permission, Role, User } from '@prisma/client'
+import type { Permission, Prisma, Role } from '@prisma/client'
 import { prisma } from '../../config/database'
 import { AuthError, ConflictError, NotFoundError, ValidationError } from '../../shared/errors'
 import { getPagination, buildPaginationMeta } from '../../shared/utils/paginate'
 import type { PaginatedResult } from '../../shared/types/pagination'
 import { getEffectivePermissions } from '../auth/permissions.util'
-import type { ListUsersQuery, UpdateUserDTO } from './users.schema'
+import type { CreateUserDTO, ListUsersQuery, UpdateUserDTO } from './users.schema'
 
 const PASSWORD_HASH_ROUNDS = 12
+
+const userInclude = { access_role: { include: { permissions: { select: { permission: true } } } } }
+type UserRecord = Prisma.UserGetPayload<{ include: typeof userInclude }>
 
 export interface UserListItem {
   id: string
   email: string
   full_name: string
   role: Role
+  access_role: { id: string; code: string; name: string; is_system: boolean }
   is_active: boolean
   created_at: Date
 }
 
 export interface UserDetail extends UserListItem {
   permissions: Permission[]
+  role_permissions: Permission[]
 }
 
-function toListItem(user: User): UserListItem {
+function toListItem(user: UserRecord): UserListItem {
   return {
     id: user.id,
     email: user.email,
     full_name: user.full_name,
     role: user.role,
+    access_role: {
+      id: user.access_role.id,
+      code: user.access_role.code,
+      name: user.access_role.name,
+      is_system: user.access_role.is_system,
+    },
     is_active: user.is_active,
     created_at: user.created_at,
   }
 }
 
-async function toDetail(user: User): Promise<UserDetail> {
-  const permissions = await getEffectivePermissions(user.id, user.role)
-  return { ...toListItem(user), permissions }
+async function toDetail(user: UserRecord): Promise<UserDetail> {
+  const permissions = await getEffectivePermissions(user.id, user.role, user.access_role_id)
+  return {
+    ...toListItem(user),
+    permissions,
+    role_permissions: user.access_role.permissions.map(({ permission }) => permission),
+  }
 }
 
-async function findActiveUserOrThrow(id: string): Promise<User> {
-  const user = await prisma.user.findUnique({ where: { id } })
+async function findActiveUserOrThrow(id: string): Promise<UserRecord> {
+  const user = await prisma.user.findUnique({ where: { id }, include: userInclude })
   if (!user || user.deleted_at) {
     throw new NotFoundError('Usuario')
   }
@@ -51,11 +66,12 @@ export async function listUsers(query: ListUsersQuery): Promise<PaginatedResult<
   const where = {
     deleted_at: null,
     ...(query.role ? { role: query.role } : {}),
+    ...(query.access_role_id ? { access_role_id: query.access_role_id } : {}),
     ...(query.is_active !== undefined ? { is_active: query.is_active } : {}),
   }
 
   const [users, total] = await Promise.all([
-    prisma.user.findMany({ where, skip, take, orderBy: { created_at: 'desc' } }),
+    prisma.user.findMany({ where, skip, take, orderBy: { created_at: 'desc' }, include: userInclude }),
     prisma.user.count({ where }),
   ])
 
@@ -67,20 +83,23 @@ export async function getUserById(id: string): Promise<UserDetail> {
   return toDetail(user)
 }
 
-export async function createUser(input: {
-  email: string
-  password: string
-  full_name: string
-  role: Role
-}): Promise<UserDetail> {
+export async function createUser(input: CreateUserDTO): Promise<UserDetail> {
+  const accessRole = input.access_role_id
+    ? await prisma.accessRole.findFirst({ where: { id: input.access_role_id, is_active: true } })
+    : input.role
+      ? await prisma.accessRole.findFirst({ where: { code: input.role, is_active: true } })
+      : null
+  if (!accessRole) throw new ValidationError('El rol seleccionado no existe o está inactivo')
   const password_hash = await bcrypt.hash(input.password, PASSWORD_HASH_ROUNDS)
   const user = await prisma.user.create({
     data: {
       email: input.email,
       password_hash,
       full_name: input.full_name,
-      role: input.role,
+      role: accessRole.base_role,
+      access_role_id: accessRole.id,
     },
+    include: userInclude,
   })
   return toDetail(user)
 }
@@ -90,17 +109,33 @@ export async function updateUser(
   currentUserId: string,
   input: UpdateUserDTO,
 ): Promise<UserDetail> {
-  if (id === currentUserId && (input.role !== undefined || input.is_active === false)) {
+  if (id === currentUserId && (input.access_role_id !== undefined || input.role !== undefined || input.is_active === false)) {
     throw new ConflictError('No puedes modificar tu propio rol o desactivar tu propia cuenta')
   }
 
-  await findActiveUserOrThrow(id)
-  const data: { full_name?: string; role?: Role; is_active?: boolean } = {}
+  const currentUser = await findActiveUserOrThrow(id)
+  const data: Prisma.UserUpdateInput = {}
+  if (input.email !== undefined && input.email !== currentUser.email) {
+    const emailInUse = await prisma.user.findUnique({ where: { email: input.email }, select: { id: true } })
+    if (emailInUse) throw new ConflictError('Ese correo electrónico ya está registrado')
+    data.email = input.email
+  }
   if (input.full_name !== undefined) data.full_name = input.full_name
-  if (input.role !== undefined) data.role = input.role
   if (input.is_active !== undefined) data.is_active = input.is_active
+  if (input.access_role_id !== undefined || input.role !== undefined) {
+    const accessRole = input.access_role_id
+      ? await prisma.accessRole.findFirst({ where: { id: input.access_role_id, is_active: true } })
+      : input.role === currentUser.role
+        ? currentUser.access_role
+        : input.role
+          ? await prisma.accessRole.findFirst({ where: { code: input.role, is_active: true } })
+          : null
+    if (!accessRole) throw new ValidationError('El rol seleccionado no existe o está inactivo')
+    data.role = accessRole.base_role
+    data.access_role = { connect: { id: accessRole.id } }
+  }
 
-  const user = await prisma.user.update({ where: { id }, data })
+  const user = await prisma.user.update({ where: { id }, data, include: userInclude })
   return toDetail(user)
 }
 

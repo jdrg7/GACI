@@ -14,6 +14,7 @@ import { getPagination, buildPaginationMeta } from '../../shared/utils/paginate'
 import { pickDefined } from '../../shared/utils/pick-defined'
 import { generateReferenceNumber } from '../../shared/utils/reference-generator'
 import { round } from '../../shared/utils/round'
+import { LB_PER_KG } from '../calculation-engine/constants'
 import type { PaginatedResult } from '../../shared/types/pagination'
 import { recomputeTotalsFromCostDetails } from '../calculation-engine/engine.service'
 import { toUsd } from '../calculation-engine/currency.converter'
@@ -22,6 +23,7 @@ import { getActiveTariff as getActiveConsolidatorTariff } from '../tariffs/conso
 import { getActiveTariff as getActiveCustomsAgentTariff } from '../tariffs/customs-agent-tariffs/customs-agent-tariffs.service'
 import { getLatestExchangeRate } from '../master-data/exchange-rates/exchange-rates.service'
 import { assertValidTransition, timestampFieldFor } from './quotations.state-machine'
+import { assertQuotationVisible, quotationVisibilityWhere } from './quotation-access'
 import {
   calculateScenario,
   cheapestOf,
@@ -51,14 +53,6 @@ interface ActingUser {
   role: Role
 }
 
-// COMERCIAL solo ve/edita sus propias cotizaciones (responsible_user_id).
-// ADMIN y OPERACIONES ven todas (Operaciones consulta/borradores, no son "de nadie").
-function assertCanAccessQuotation(quotation: { responsible_user_id: string }, actingUser: ActingUser): void {
-  if (actingUser.role === Role.COMERCIAL && quotation.responsible_user_id !== actingUser.id) {
-    throw new ForbiddenError('No tienes acceso a esta cotización')
-  }
-}
-
 // Mientras la cotización no se haya enviado, cualquier recálculo usa las tarifas y el
 // tipo de cambio vigentes. Al pasar a ENVIADA todo queda congelado.
 const PRE_SEND_STATUSES = new Set<QuotationStatus>([
@@ -68,7 +62,10 @@ const PRE_SEND_STATUSES = new Set<QuotationStatus>([
 ])
 
 // Estados donde un escenario "se compromete" y puede indicarse el modo de transporte.
-const MODE_COMMIT_STATUSES = new Set<QuotationStatus>([QuotationStatus.ENVIADA, QuotationStatus.GANADA])
+const MODE_COMMIT_STATUSES = new Set<QuotationStatus>([
+  QuotationStatus.ENVIADA,
+  QuotationStatus.GANADA,
+])
 
 const SCENARIO_SNAPSHOT_FIELD: Partial<Record<QuotationStatus, string>> = {
   [QuotationStatus.ENVIADA]: 'sent_scenario',
@@ -76,6 +73,7 @@ const SCENARIO_SNAPSHOT_FIELD: Partial<Record<QuotationStatus, string>> = {
 }
 
 const QUOTATION_INCLUDE = {
+  responsible_user: { select: { role: true } },
   products: true,
   scenarios: { orderBy: { transport_type: 'asc' as const } },
   cost_details: { orderBy: { sort_order: 'asc' as const } },
@@ -88,17 +86,18 @@ type ScenarioRow = RawQuotationDetail['scenarios'][number]
 
 // `cost_details` de primer nivel son las líneas del escenario ELEGIDO (así los consumidores
 // que solo conocen un modo siguen funcionando); cada escenario trae además las suyas.
-export type QuotationDetail = Omit<RawQuotationDetail, 'scenarios'> & {
+export type QuotationDetail = Omit<RawQuotationDetail, 'scenarios' | 'responsible_user'> & {
   scenarios: (ScenarioRow & { cost_details: CostDetailRow[] })[]
 }
 
 function shapeQuotation(raw: RawQuotationDetail): QuotationDetail {
+  const { responsible_user: _responsibleUser, ...quotation } = raw
   const scenarios = raw.scenarios.map((scenario) => ({
     ...scenario,
     cost_details: raw.cost_details.filter((line) => line.scenario_id === scenario.id),
   }))
-  const selected = scenarios.find((scenario) => scenario.transport_type === raw.transport_type)
-  return { ...raw, scenarios, cost_details: selected ? selected.cost_details : raw.cost_details }
+  const selected = scenarios.find((scenario) => scenario.transport_type === quotation.transport_type)
+  return { ...quotation, scenarios, cost_details: selected ? selected.cost_details : raw.cost_details }
 }
 
 type Db = Prisma.TransactionClient | typeof prisma
@@ -118,6 +117,9 @@ interface ResolvedProduct {
   weightKg: number
   weightLb: number
   volumeCft: number
+  lengthIn: number
+  widthIn: number
+  heightIn: number
 }
 
 async function resolveProducts(lines: QuotationProductInputDTO[]): Promise<ResolvedProduct[]> {
@@ -131,10 +133,21 @@ async function resolveProducts(lines: QuotationProductInputDTO[]): Promise<Resol
     if (!product || product.deleted_at) {
       throw new NotFoundError(`Producto ${line.product_id}`)
     }
-    const weightKg = (line.weight_kg_override ?? Number(product.weight_kg)) * line.quantity
-    const weightLb = (line.weight_lb_override ?? Number(product.weight_lb)) * line.quantity
-    const volumeCft = (line.volume_cft_override ?? Number(product.volume_cft)) * line.quantity
-    return { productLine: line, weightKg, weightLb, volumeCft }
+    const lengthIn = line.length_in
+    const widthIn = line.width_in
+    const heightIn = line.height_in
+    const weightLb = line.weight_lb
+    const weightKg = weightLb / LB_PER_KG
+    const volumeCft = (lengthIn * widthIn * heightIn) / 1728
+    return {
+      productLine: line,
+      weightKg: weightKg * line.quantity,
+      weightLb: weightLb * line.quantity,
+      volumeCft: volumeCft * line.quantity,
+      lengthIn,
+      widthIn,
+      heightIn,
+    }
   })
 }
 
@@ -152,13 +165,16 @@ function engineProductInput(resolved: ResolvedProduct): QuotationProductInput {
 }
 
 function productRow(resolved: ResolvedProduct): Prisma.QuotationProductCreateManyQuotationInput {
-  const { productLine } = resolved
+  const { productLine, lengthIn, widthIn, heightIn } = resolved
   return {
     ...engineProductInput(resolved),
+    length_in: lengthIn,
+    width_in: widthIn,
+    height_in: heightIn,
     ...pickDefined({
-      weight_kg_override: productLine.weight_kg_override,
-      weight_lb_override: productLine.weight_lb_override,
-      volume_cft_override: productLine.volume_cft_override,
+      weight_kg_override: productLine.weight_lb / LB_PER_KG,
+      weight_lb_override: productLine.weight_lb,
+      volume_cft_override: (lengthIn * widthIn * heightIn) / 1728,
     }),
   }
 }
@@ -183,10 +199,14 @@ function resolveExcludedNames(
   for (const excludedId of excludedIds) {
     const component = byId.get(excludedId)
     if (!component) {
-      throw new ValidationError(`El componente ${excludedId} no pertenece a la tarifa del agente activa`)
+      throw new ValidationError(
+        `El componente ${excludedId} no pertenece a la tarifa del agente activa`,
+      )
     }
     if (!component.is_optional) {
-      throw new ValidationError(`El componente "${component.id}" no es opcional y no puede excluirse`)
+      throw new ValidationError(
+        `El componente "${component.id}" no es opcional y no puede excluirse`,
+      )
     }
     names.add(component.name)
   }
@@ -259,7 +279,10 @@ async function persistScenarios(
   for (const scenario of scenarios) {
     const row = await tx.quotationScenario.upsert({
       where: {
-        quotation_id_transport_type: { quotation_id: quotationId, transport_type: scenario.transport_type },
+        quotation_id_transport_type: {
+          quotation_id: quotationId,
+          transport_type: scenario.transport_type,
+        },
       },
       create: scenarioRowData(quotationId, scenario),
       update: {
@@ -270,7 +293,9 @@ async function persistScenarios(
       },
     })
     await tx.quotationCostDetail.deleteMany({ where: { scenario_id: row.id } })
-    await tx.quotationCostDetail.createMany({ data: costDetailRows(quotationId, row.id, scenario.lines) })
+    await tx.quotationCostDetail.createMany({
+      data: costDetailRows(quotationId, row.id, scenario.lines),
+    })
   }
 }
 
@@ -303,7 +328,9 @@ async function syncSelectedScenario(
   })
   const sumOf = (category: CostCategory): number =>
     round(
-      lines.filter((l) => l.category === category).reduce((sum, l) => sum + Number(l.amount_usd), 0),
+      lines
+        .filter((l) => l.category === category)
+        .reduce((sum, l) => sum + Number(l.amount_usd), 0),
       4,
     )
 
@@ -347,10 +374,14 @@ export async function createQuotation(
     throw new NotFoundError(`Tarifa de consolidador vigente (${input.transport_type})`)
   }
 
-  const excludedNames = resolveExcludedNames(customsAgentTariff.components, input.excluded_component_ids ?? [])
-  const customsAgentComponents = applyExcludedNames(customsAgentTariff.components, excludedNames).map((c) =>
-    toComponentLike(c, codeMap),
+  const excludedNames = resolveExcludedNames(
+    customsAgentTariff.components,
+    input.excluded_component_ids ?? [],
   )
+  const customsAgentComponents = applyExcludedNames(
+    customsAgentTariff.components,
+    excludedNames,
+  ).map((c) => toComponentLike(c, codeMap))
 
   // Todos los modos con tarifa vigente se calculan siempre; "otros gastos" queda fuera por ahora.
   const scenarios = [...tariffs.values()].map((tariff) =>
@@ -421,11 +452,14 @@ export async function listQuotations(
 ): Promise<PaginatedResult<Quotation>> {
   const { skip, take, page, limit } = getPagination(query)
   const where = {
-    ...(query.status ? { status: query.status } : {}),
-    ...(query.client_id ? { client_id: query.client_id } : {}),
-    ...(query.country_id ? { country_id: query.country_id } : {}),
-    // COMERCIAL solo ve las suyas — se fuerza sin importar lo que pida el query.
-    ...(actingUser.role === Role.COMERCIAL ? { responsible_user_id: actingUser.id } : {}),
+    AND: [
+      {
+        ...(query.status ? { status: query.status } : {}),
+        ...(query.client_id ? { client_id: query.client_id } : {}),
+        ...(query.country_id ? { country_id: query.country_id } : {}),
+      },
+      quotationVisibilityWhere(actingUser),
+    ],
   }
 
   const [data, total] = await Promise.all([
@@ -436,15 +470,21 @@ export async function listQuotations(
   return { data, meta: buildPaginationMeta(total, page, limit) }
 }
 
-export async function getQuotationById(id: string, actingUser: ActingUser): Promise<QuotationDetail> {
+export async function getQuotationById(
+  id: string,
+  actingUser: ActingUser,
+): Promise<QuotationDetail> {
   const raw = await prisma.quotation.findUnique({ where: { id }, include: QUOTATION_INCLUDE })
   if (!raw) throw new NotFoundError('Cotización')
-  assertCanAccessQuotation(raw, actingUser)
+  assertQuotationVisible(raw, actingUser)
   return shapeQuotation(raw)
 }
 
-async function findQuotationOrThrow(id: string): Promise<Quotation> {
-  const quotation = await prisma.quotation.findUnique({ where: { id } })
+async function findQuotationOrThrow(id: string): Promise<Quotation & { responsible_user: { role: Role } }> {
+  const quotation = await prisma.quotation.findUnique({
+    where: { id },
+    include: { responsible_user: { select: { role: true } } },
+  })
   if (!quotation) throw new NotFoundError('Cotización')
   return quotation
 }
@@ -459,10 +499,14 @@ function assertCanEditPastDraft(
   const isPastDraft = quotation.status !== QuotationStatus.BORRADOR
   if (isPastDraft) {
     if (!actingUser.permissions.includes(Permission.QUOTATION_EDIT_AFTER_SENT)) {
-      throw new ForbiddenError('Esta cotización ya no está en borrador; se requiere permiso especial para editarla')
+      throw new ForbiddenError(
+        'Esta cotización ya no está en borrador; se requiere permiso especial para editarla',
+      )
     }
     if (!reason?.trim()) {
-      throw new ValidationError('Se requiere una razón para editar una cotización que ya no está en borrador')
+      throw new ValidationError(
+        'Se requiere una razón para editar una cotización que ya no está en borrador',
+      )
     }
   }
   return isPastDraft
@@ -491,7 +535,10 @@ interface Recalculation {
 
 // Recalcula todos los escenarios de una cotización. Arrastra las líneas sobreescritas a
 // mano (mismo escenario, categoría y nombre) y respeta los componentes opcionales excluidos.
-async function recalculateQuotation(quotation: Quotation, options: RecalcOptions): Promise<Recalculation> {
+async function recalculateQuotation(
+  quotation: Quotation,
+  options: RecalcOptions,
+): Promise<Recalculation> {
   const codeMap = await currencyCodeMap()
 
   const [existingScenarios, frozenAgentTariff, agentLines, overrides] = await Promise.all([
@@ -515,23 +562,31 @@ async function recalculateQuotation(quotation: Quotation, options: RecalcOptions
 
   // Opcionales excluidos hoy = los opcionales de la tarifa congelada que no tienen línea.
   const presentAgentNames = new Set(agentLines.map((l) => l.component_name))
-  const excludedBefore = frozenAgentTariff.components.filter((c) => c.is_optional && !presentAgentNames.has(c.name))
+  const excludedBefore = frozenAgentTariff.components.filter(
+    (c) => c.is_optional && !presentAgentNames.has(c.name),
+  )
   const excludedNames = options.excludedIds
     ? resolveExcludedNames(frozenAgentTariff.components, options.excludedIds)
     : new Set(excludedBefore.map((c) => c.name))
-  const excludedAfter = frozenAgentTariff.components.filter((c) => c.is_optional && excludedNames.has(c.name))
+  const excludedAfter = frozenAgentTariff.components.filter(
+    (c) => c.is_optional && excludedNames.has(c.name),
+  )
 
   // Tarifas a usar por modo: las congeladas, y si se refresca, las vigentes de cada modo
   // (un modo sin tarifa vigente conserva la suya congelada).
   const tariffsByMode = new Map<TransportType, TariffWithComponents>()
-  for (const scenario of existingScenarios) tariffsByMode.set(scenario.transport_type, scenario.consolidator_tariff)
+  for (const scenario of existingScenarios)
+    tariffsByMode.set(scenario.transport_type, scenario.consolidator_tariff)
 
   let agentTariff = frozenAgentTariff
   let exchangeRate = Number(quotation.exchange_rate)
   let exchangeRateDate = quotation.exchange_rate_date
 
   if (options.refresh) {
-    const active = await loadActiveConsolidatorTariffs(quotation.consolidator_id, quotation.country_id)
+    const active = await loadActiveConsolidatorTariffs(
+      quotation.consolidator_id,
+      quotation.country_id,
+    )
     for (const [mode, tariff] of active) tariffsByMode.set(mode, tariff)
 
     try {
@@ -575,8 +630,8 @@ async function recalculateQuotation(quotation: Quotation, options: RecalcOptions
 
   const marginAmount = options.marginAmount ?? Number(quotation.margin_amount)
   const serviceLevel = options.serviceLevel ?? quotation.service_level
-  const customsAgentComponents = applyExcludedNames(agentTariff.components, excludedNames).map((c) =>
-    toComponentLike(c, codeMap),
+  const customsAgentComponents = applyExcludedNames(agentTariff.components, excludedNames).map(
+    (c) => toComponentLike(c, codeMap),
   )
 
   const scenarios = [...tariffsByMode.values()].map((tariff) => {
@@ -594,7 +649,9 @@ async function recalculateQuotation(quotation: Quotation, options: RecalcOptions
     if (carried.length === 0) return scenario
 
     const lines = scenario.lines.map((line) => {
-      const override = carried.find((o) => o.category === line.category && o.component_name === line.component_name)
+      const override = carried.find(
+        (o) => o.category === line.category && o.component_name === line.component_name,
+      )
       if (!override) return line
       return {
         ...line,
@@ -659,7 +716,7 @@ export async function updateQuotation(
   actingUser: ActingUser & { permissions: Permission[] },
 ): Promise<QuotationDetail> {
   const quotation = await findQuotationOrThrow(id)
-  assertCanAccessQuotation(quotation, actingUser)
+  assertQuotationVisible(quotation, actingUser)
   const isPastDraft = assertCanEditPastDraft(quotation, actingUser, input.reason)
 
   const affectsCalculation =
@@ -680,8 +737,10 @@ export async function updateQuotation(
     internal_notes: input.internal_notes,
   })
 
-  if (input.observations !== undefined) trackChange('observations', quotation.observations, input.observations)
-  if (input.internal_notes !== undefined) trackChange('internal_notes', quotation.internal_notes, input.internal_notes)
+  if (input.observations !== undefined)
+    trackChange('observations', quotation.observations, input.observations)
+  if (input.internal_notes !== undefined)
+    trackChange('internal_notes', quotation.internal_notes, input.internal_notes)
 
   const recalculation = affectsCalculation
     ? await recalculateQuotation(quotation, {
@@ -689,7 +748,9 @@ export async function updateQuotation(
         ...(input.products !== undefined ? { products: input.products } : {}),
         ...(input.margin_amount !== undefined ? { marginAmount: input.margin_amount } : {}),
         ...(input.service_level !== undefined ? { serviceLevel: input.service_level } : {}),
-        ...(input.excluded_component_ids !== undefined ? { excludedIds: input.excluded_component_ids } : {}),
+        ...(input.excluded_component_ids !== undefined
+          ? { excludedIds: input.excluded_component_ids }
+          : {}),
       })
     : null
 
@@ -704,7 +765,8 @@ export async function updateQuotation(
     if (input.margin_amount !== undefined) {
       trackChange('margin_amount', Number(quotation.margin_amount), input.margin_amount)
     }
-    if (input.service_level !== undefined) trackChange('service_level', quotation.service_level, input.service_level)
+    if (input.service_level !== undefined)
+      trackChange('service_level', quotation.service_level, input.service_level)
   }
 
   return prisma.$transaction(async (tx) => {
@@ -712,7 +774,8 @@ export async function updateQuotation(
     if (recalculation) await persistRecalculation(tx, id, recalculation)
 
     const updated = await loadQuotationDetail(tx, id)
-    if (recalculation) trackChange('total_cost', Number(quotation.total_cost), Number(updated.total_cost))
+    if (recalculation)
+      trackChange('total_cost', Number(quotation.total_cost), Number(updated.total_cost))
 
     if (auditEntries.length > 0) {
       await tx.auditDataChange.createMany({
@@ -739,14 +802,18 @@ export async function selectQuotationScenario(
   actingUser: ActingUser & { permissions: Permission[] },
 ): Promise<QuotationDetail> {
   const quotation = await findQuotationOrThrow(id)
-  assertCanAccessQuotation(quotation, actingUser)
+  assertQuotationVisible(quotation, actingUser)
   const isPastDraft = assertCanEditPastDraft(quotation, actingUser, input.reason)
 
   const scenario = await prisma.quotationScenario.findUnique({
-    where: { quotation_id_transport_type: { quotation_id: id, transport_type: input.transport_type } },
+    where: {
+      quotation_id_transport_type: { quotation_id: id, transport_type: input.transport_type },
+    },
   })
   if (!scenario) {
-    throw new ValidationError(`El modo ${input.transport_type} no está disponible en esta cotización`)
+    throw new ValidationError(
+      `El modo ${input.transport_type} no está disponible en esta cotización`,
+    )
   }
 
   return prisma.$transaction(async (tx) => {
@@ -777,30 +844,39 @@ export async function changeQuotationState(
   meta: RequestMeta,
 ): Promise<QuotationDetail> {
   const quotation = await findQuotationOrThrow(id)
-  assertCanAccessQuotation(quotation, actingUser)
+  assertQuotationVisible(quotation, actingUser)
   assertValidTransition(quotation.status, input.to_status, input.reason)
 
   // El modo solo se indica en los dos momentos en que un escenario "se compromete":
   // cuando se envía al cliente y cuando el cliente acepta.
   const targetMode = input.transport_type
   if (targetMode !== undefined && !MODE_COMMIT_STATUSES.has(input.to_status)) {
-    throw new ValidationError('El modo de transporte solo se indica al enviar o al marcar la cotización como ganada')
+    throw new ValidationError(
+      'El modo de transporte solo se indica al enviar o al marcar la cotización como ganada',
+    )
   }
   if (targetMode !== undefined) {
     const scenario = await prisma.quotationScenario.findUnique({
       where: { quotation_id_transport_type: { quotation_id: id, transport_type: targetMode } },
     })
-    if (!scenario) throw new ValidationError(`El modo ${targetMode} no está disponible en esta cotización`)
+    if (!scenario)
+      throw new ValidationError(`El modo ${targetMode} no está disponible en esta cotización`)
   }
   // Nunca se envía al cliente un modo que nadie confirmó: el "más barato por defecto" es solo una sugerencia.
-  if (input.to_status === QuotationStatus.ENVIADA && !quotation.scenario_chosen && targetMode === undefined) {
+  if (
+    input.to_status === QuotationStatus.ENVIADA &&
+    !quotation.scenario_chosen &&
+    targetMode === undefined
+  ) {
     throw new ValidationError('Confirma el modo de transporte antes de enviar la cotización')
   }
 
   const timestampField = timestampFieldFor(input.to_status)
   // Al enviarla se recalcula con las tarifas y el tipo de cambio vigentes y queda congelada.
   const repricing =
-    input.to_status === QuotationStatus.ENVIADA ? await recalculateQuotation(quotation, { refresh: true }) : null
+    input.to_status === QuotationStatus.ENVIADA
+      ? await recalculateQuotation(quotation, { refresh: true })
+      : null
 
   return prisma.$transaction(async (tx) => {
     if (targetMode !== undefined) {
@@ -861,7 +937,10 @@ export async function changeQuotationState(
         to_status: input.to_status,
         changed_by: actingUser.id,
         ...pickDefined({ reason: input.reason }),
-        ...pickDefined({ ip_address: meta.ipAddress ?? undefined, user_agent: meta.userAgent ?? undefined }),
+        ...pickDefined({
+          ip_address: meta.ipAddress ?? undefined,
+          user_agent: meta.userAgent ?? undefined,
+        }),
       },
     })
 
@@ -881,7 +960,10 @@ export async function changeQuotationState(
             exchange_rate: Number(committed.exchange_rate),
           }),
           changed_by: actingUser.id,
-          reason: input.to_status === QuotationStatus.ENVIADA ? 'Escenario enviado al cliente' : 'Escenario aceptado',
+          reason:
+            input.to_status === QuotationStatus.ENVIADA
+              ? 'Escenario enviado al cliente'
+              : 'Escenario aceptado',
         },
       })
     }
@@ -893,9 +975,9 @@ export async function changeQuotationState(
 export type CompareRow = Prisma.QuotationGetPayload<{ include: { scenarios: true } }>
 
 // Cada cotización con sus escenarios (solo totales), para comparar también el otro modo.
-export async function compareByOpportunity(opportunityId: number): Promise<CompareRow[]> {
+export async function compareByOpportunity(opportunityId: number, actingUser: ActingUser): Promise<CompareRow[]> {
   return prisma.quotation.findMany({
-    where: { opportunity_id: opportunityId },
+    where: { AND: [{ opportunity_id: opportunityId }, quotationVisibilityWhere(actingUser)] },
     orderBy: { created_at: 'asc' },
     include: { scenarios: { orderBy: { transport_type: 'asc' } } },
   })
@@ -925,7 +1007,11 @@ async function reapplyScenarioTotals(
   const totals = recomputeTotalsFromCostDetails(
     Number(quotation.fob),
     Number(quotation.margin_amount),
-    lines.map((c) => ({ category: c.category, amount_usd: Number(c.amount_usd), is_tax: c.is_tax })),
+    lines.map((c) => ({
+      category: c.category,
+      amount_usd: Number(c.amount_usd),
+      is_tax: c.is_tax,
+    })),
   )
 
   await tx.quotationScenario.update({
@@ -956,14 +1042,18 @@ export async function overrideCostDetail(
   actingUser: ActingUser & { permissions: Permission[] },
 ): Promise<QuotationDetail> {
   const quotation = await findQuotationOrThrow(quotationId)
-  assertCanAccessQuotation(quotation, actingUser)
+  assertQuotationVisible(quotation, actingUser)
   const isPastDraft = assertCanEditPastDraft(quotation, actingUser, input.reason)
   const costDetail = await findCostDetailOrThrow(quotationId, costDetailId)
 
   return prisma.$transaction(async (tx) => {
     await tx.quotationCostDetail.update({
       where: { id: costDetailId },
-      data: { amount_usd: input.amount_usd, is_manual_override: true, override_reason: input.reason },
+      data: {
+        amount_usd: input.amount_usd,
+        is_manual_override: true,
+        override_reason: input.reason,
+      },
     })
 
     const updated = await reapplyScenarioTotals(tx, quotation, costDetail.scenario_id)
@@ -995,7 +1085,7 @@ export async function revertCostDetailOverride(
   reason: string | undefined,
 ): Promise<QuotationDetail> {
   const quotation = await findQuotationOrThrow(quotationId)
-  assertCanAccessQuotation(quotation, actingUser)
+  assertQuotationVisible(quotation, actingUser)
   const isPastDraft = assertCanEditPastDraft(quotation, actingUser, reason)
   const costDetail = await findCostDetailOrThrow(quotationId, costDetailId)
 
@@ -1003,8 +1093,14 @@ export async function revertCostDetailOverride(
     throw new ValidationError('Esta línea no tiene un valor sobreescrito para revertir')
   }
 
-  const exchangeRate = costDetail.exchange_rate ? Number(costDetail.exchange_rate) : Number(quotation.exchange_rate)
-  const naturalAmountUsd = toUsd(Number(costDetail.original_amount), costDetail.original_currency, exchangeRate)
+  const exchangeRate = costDetail.exchange_rate
+    ? Number(costDetail.exchange_rate)
+    : Number(quotation.exchange_rate)
+  const naturalAmountUsd = toUsd(
+    Number(costDetail.original_amount),
+    costDetail.original_currency,
+    exchangeRate,
+  )
 
   return prisma.$transaction(async (tx) => {
     await tx.quotationCostDetail.update({

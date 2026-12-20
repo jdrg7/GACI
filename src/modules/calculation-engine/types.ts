@@ -42,6 +42,8 @@ export interface ComponentCalculationResult {
 
 export type TariffComponentLike = (ConsolidatorTariffComponent | CustomsAgentTariffComponent) & {
   currencyCode: string
+  /** Reglas estimadas configurables para componentes específicos del agente aduanero. */
+  calculation_metadata?: Record<string, unknown> | null
   /** Si viene con candidatas, un MAX_OF cobra el mayor entre ellas (ignora rate_per_unit/basis_unit). */
   basis_candidates?: BasisCandidate[] | null
   /** null/ausente = aplica a ambos niveles; si no, solo cuando la cotización tiene ese nivel de servicio. */

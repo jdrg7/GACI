@@ -15,6 +15,9 @@ const EnvSchema = z.object({
   CORS_ORIGIN: z.string().min(1),
 
   ADMIN_INITIAL_PASSWORD: z.string().min(8).optional(),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().min(1).default('gemini-3.1-flash-lite'),
+  BCH_API_SUBSCRIPTION_KEY: z.string().optional(),
 })
 
 const parsed = EnvSchema.safeParse(process.env)

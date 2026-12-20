@@ -18,7 +18,15 @@
 // duplicar datos.
 // ============================================================
 
-import { PrismaClient, CalculationType, CostCategory, ServiceLevel, TariffBasis, TransportType } from '@prisma/client'
+import {
+  PrismaClient,
+  CalculationType,
+  CostCategory,
+  ServiceLevel,
+  TariffBasis,
+  TransportType,
+  Permission,
+} from '@prisma/client'
 import * as bcrypt from 'bcrypt'
 import { seedSampleData } from './sample-data'
 
@@ -121,10 +129,40 @@ async function main() {
   // ──────────────────────────────────────────────────────────
   console.log('  → Usuario Admin...')
 
-  const passwordHash = await bcrypt.hash(
-    process.env.ADMIN_INITIAL_PASSWORD ?? 'ChangeMe.2026!',
-    12,
-  )
+  const baseRoles = [
+    {
+      code: 'ADMIN', name: 'Administrador', description: 'Acceso administrativo completo.', base_role: 'ADMIN' as const,
+      permissions: Object.values(Permission),
+    },
+    {
+      code: 'COMERCIAL', name: 'Comercial', description: 'Permisos base del equipo comercial.', base_role: 'COMERCIAL' as const,
+      permissions: [Permission.QUOTATION_CREATE, Permission.QUOTATION_VIEW, Permission.QUOTATION_EDIT, Permission.QUOTATION_CHANGE_STATE, Permission.QUOTATION_VIEW_OPP, Permission.MASTER_DATA_VIEW],
+    },
+    {
+      code: 'OPERACIONES', name: 'Operaciones', description: 'Permisos base del equipo de operaciones.', base_role: 'OPERACIONES' as const,
+      permissions: [Permission.QUOTATION_VIEW, Permission.QUOTATION_CREATE_DRAFT, Permission.MASTER_DATA_VIEW],
+    },
+  ]
+
+  const roleIds = new Map<string, string>()
+  for (const role of baseRoles) {
+    const savedRole = await prisma.accessRole.upsert({
+      where: { code: role.code },
+      update: {},
+      create: {
+        code: role.code,
+        name: role.name,
+        description: role.description,
+        base_role: role.base_role,
+        is_system: true,
+        permissions: { create: role.permissions.map((permission) => ({ permission })) },
+      },
+      select: { id: true },
+    })
+    roleIds.set(role.code, savedRole.id)
+  }
+
+  const passwordHash = await bcrypt.hash(process.env.ADMIN_INITIAL_PASSWORD ?? 'ChangeMe.2026!', 12)
 
   const adminUser = await prisma.user.upsert({
     where: { email: 'admin@gaci.local' },
@@ -134,17 +172,43 @@ async function main() {
       password_hash: passwordHash,
       full_name: 'Administrador GACI',
       role: 'ADMIN',
+      access_role_id: roleIds.get('ADMIN')!,
       is_active: true,
     },
   })
 
   // Catálogo de demostración para que las cotizaciones y pantallas tengan datos.
   const sampleClients = [
-    { id: '00000000-0000-4000-8000-000000000101', name: 'TECNASA Honduras', tax_id: 'DEMO-TECNASA-01', email: 'compras@tecnasa.example' },
-    { id: '00000000-0000-4000-8000-000000000102', name: 'Distribuidora Central HN', tax_id: 'DEMO-CLIENTE-02', email: 'logistica@central.example' },
-    { id: '00000000-0000-4000-8000-000000000103', name: 'Soluciones IT Honduras', tax_id: 'DEMO-CLIENTE-03', email: 'importaciones@solucionesit.example' },
-    { id: '00000000-0000-4000-8000-000000000104', name: 'Comercializadora del Norte', tax_id: 'DEMO-CLIENTE-04', email: 'compras@norte.example' },
-    { id: '00000000-0000-4000-8000-000000000105', name: 'Proyectos Industriales HN', tax_id: 'DEMO-CLIENTE-05', email: 'proyectos@industrial.example' },
+    {
+      id: '00000000-0000-4000-8000-000000000101',
+      name: 'TECNASA Honduras',
+      tax_id: 'DEMO-TECNASA-01',
+      email: 'compras@tecnasa.example',
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000102',
+      name: 'Distribuidora Central HN',
+      tax_id: 'DEMO-CLIENTE-02',
+      email: 'logistica@central.example',
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000103',
+      name: 'Soluciones IT Honduras',
+      tax_id: 'DEMO-CLIENTE-03',
+      email: 'importaciones@solucionesit.example',
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000104',
+      name: 'Comercializadora del Norte',
+      tax_id: 'DEMO-CLIENTE-04',
+      email: 'compras@norte.example',
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000105',
+      name: 'Proyectos Industriales HN',
+      tax_id: 'DEMO-CLIENTE-05',
+      email: 'proyectos@industrial.example',
+    },
   ]
   for (const client of sampleClients) {
     await prisma.client.upsert({
@@ -154,7 +218,13 @@ async function main() {
     })
   }
 
-  const sampleSuppliers = ['TECNASA', 'Distribuciones Globales', 'Redes y Datos HN', 'Importadora del Norte', 'Suministros Industriales']
+  const sampleSuppliers = [
+    'TECNASA',
+    'Distribuciones Globales',
+    'Redes y Datos HN',
+    'Importadora del Norte',
+    'Suministros Industriales',
+  ]
   for (const [index, name] of sampleSuppliers.entries()) {
     const id = `00000000-0000-4000-8000-00000000020${index + 1}`
     await prisma.supplier.upsert({
@@ -288,7 +358,8 @@ async function main() {
         basis_candidates: byWeight(2.8, 270),
         service_level: ServiceLevel.PRIORITY,
         sort_order: 2,
-        notes: 'MAX(peso cobrable kg × $2.80, $270). Tarifa Priority: reemplaza al Air Freight regular.',
+        notes:
+          'MAX(peso cobrable kg × $2.80, $270). Tarifa Priority: reemplaza al Air Freight regular.',
       },
       {
         consolidator_tariff_id: pfiAereo.id,
@@ -496,8 +567,10 @@ async function main() {
   //   - Honorarios y Manejo de Mercadería: progresivo sobre CIF HNL,
   //     tramo 7 SIN mínimo (verificado contra Excel)
   //   - Supervisión: progresiva por KG, resultado en HNL
-  //   - Almacenaje: ≤50 KG → L1,400; >50: L1,400 + (kg-50)×L50
-  //   - Flete Terrestre: ≤300 KG → L1,200; >300: L1,200 + CEIL((kg-300)/10)×L50
+  //   - Almacenaje y flete terrestre: estimados provisionales por rangos de KG,
+  //     basados en las facturas de Gunera disponibles. Se usan los mismos rangos
+  //     para TGU y SPS hasta contar con más facturas de SPS.
+  //   - Almacenaje incluye los primeros 7 días, según el proceso confirmado por Operaciones.
   // ────────────────────────────────────────
   console.log('  → Tarifa Agente Aduanero Honduras 2026...')
 
@@ -528,18 +601,16 @@ async function main() {
 
   await prisma.customsAgentTariffComponent.createMany({
     data: [
-      // ── 1. Declaración DEVA: L335.02 fijo ──
-      // Nota: varía por proveedor ($5 USD por DEVA según confirmación).
-      // En esta tarifa se carga el valor base de un proveedor.
+      // ── 1. Declaración DEVA: $5 por declaración ──
       {
         customs_agent_tariff_id: tarifaAgente.id,
         name: 'Declaración DEVA',
         category: CostCategory.CUSTOMS_AGENT,
         calculation_type: CalculationType.FIXED,
-        currency_id: hnl.id,
-        fixed_amount: 335.02,
+        currency_id: usd.id,
+        fixed_amount: 5.0,
         sort_order: 1,
-        notes: 'Fijo en HNL. Varía según proveedor ($5 USD por DEVA). Valor base de referencia.',
+        notes: 'Estimado: $5 USD por declaración DEVA.',
       },
 
       // ── 2. Transmisión Electrónica Digital: L450 fijo ──
@@ -549,7 +620,7 @@ async function main() {
         category: CostCategory.CUSTOMS_AGENT,
         calculation_type: CalculationType.FIXED,
         currency_id: hnl.id,
-        fixed_amount: 450.00,
+        fixed_amount: 450.0,
         sort_order: 2,
         notes: 'Fijo en HNL.',
       },
@@ -561,7 +632,7 @@ async function main() {
         category: CostCategory.CUSTOMS_AGENT,
         calculation_type: CalculationType.FIXED,
         currency_id: hnl.id,
-        fixed_amount: 100.00,
+        fixed_amount: 100.0,
         sort_order: 3,
         notes: 'Fijo en HNL.',
       },
@@ -573,7 +644,7 @@ async function main() {
         category: CostCategory.CUSTOMS_AGENT,
         calculation_type: CalculationType.FIXED,
         currency_id: hnl.id,
-        fixed_amount: 500.00,
+        fixed_amount: 500.0,
         sort_order: 4,
         notes: 'Fijo en HNL.',
       },
@@ -585,7 +656,7 @@ async function main() {
         category: CostCategory.CUSTOMS_AGENT,
         calculation_type: CalculationType.FIXED,
         currency_id: hnl.id,
-        fixed_amount: 100.00,
+        fixed_amount: 100.0,
         sort_order: 5,
         notes: 'Fijo en HNL.',
       },
@@ -597,7 +668,7 @@ async function main() {
         category: CostCategory.CUSTOMS_AGENT,
         calculation_type: CalculationType.FIXED,
         currency_id: hnl.id,
-        fixed_amount: 650.00,
+        fixed_amount: 650.0,
         sort_order: 6,
         notes: 'Fijo en HNL.',
       },
@@ -609,20 +680,13 @@ async function main() {
         category: CostCategory.CUSTOMS_AGENT,
         calculation_type: CalculationType.FIXED,
         currency_id: hnl.id,
-        fixed_amount: 500.00,
+        fixed_amount: 500.0,
         sort_order: 7,
         notes: 'Fijo en HNL.',
       },
 
       // ── 8. Supervisión y Registro Aduanal ──
-      // Progresiva por KG. Resultado en HNL → motor convierte a USD.
-      // Verificado: 300 KG → L220
-      //
-      // Tramo 1: ≤50 KG → L200 fijo
-      // Tramo 2: 51–550 KG → L0.08 por KG del tramo
-      // Tramo 3: 551–1,550 KG → L0.06 por KG del tramo
-      // Tramo 4: 1,551–6,550 KG → L0.05 por KG del tramo
-      // Tramo 5: >6,550 KG → L0.05 por KG del tramo
+      // Estimación de Gunera desde I25; la tarifa de L0.08 no se suma.
       {
         customs_agent_tariff_id: tarifaAgente.id,
         name: 'Supervisión y Registro Aduanal',
@@ -630,43 +694,38 @@ async function main() {
         calculation_type: CalculationType.RANGE_KG,
         currency_id: hnl.id,
         tariff_ranges: [
-          { from: 0,    to: 50,   type: 'fixed',    amount: 200 },
-          { from: 50,   to: 550,  type: 'per_unit', rate: 0.08 },
-          { from: 550,  to: 1550, type: 'per_unit', rate: 0.06 },
+          { from: 0, to: 50, type: 'fixed', amount: 200 },
+          { from: 550, to: 1550, type: 'per_unit', rate: 0.06 },
           { from: 1550, to: 6550, type: 'per_unit', rate: 0.05 },
           { from: 6550, to: null, type: 'per_unit', rate: 0.05 },
         ],
+        calculation_metadata: { estimate_formula: 'GUNERA_SUPERVISION' },
         sort_order: 8,
-        notes: 'Progresiva acumulativa por KG. Resultado en HNL, se convierte a USD. Verificado: 300 KG → L220.',
+        notes:
+          'Estimado según tabla de Gunera por KG; el tramo de L0.08 entre 50 y 550 kg no se suma a I25. Los tramos activos agregan L200 más su tasa. Resultado en HNL.',
       },
 
-      // ── 9. Manejo de Mercadería ──
-      // Misma tabla progresiva que Honorarios, sobre CIF en HNL.
-      // RANGE_VALUE: base = CIF_USD × tipo_cambio.
-      // Resultado en HNL → motor convierte a USD.
-      // Verificado: CIF $13,035 / TC L27.004 → CIF LPS L351,997.14 → L4,140.9857
+      // ── 9. Manejo de Mercadería: replica el total I25 de supervisión ──
       {
         customs_agent_tariff_id: tarifaAgente.id,
         name: 'Manejo de Mercadería',
         category: CostCategory.CUSTOMS_AGENT,
-        calculation_type: CalculationType.RANGE_VALUE,
+        calculation_type: CalculationType.RANGE_KG,
         currency_id: hnl.id,
         tariff_ranges: [
-          { from: 0,      to: 1500,   type: 'fixed',     amount: 1000 },
-          { from: 1500,   to: 4000,   type: 'per_value', rate: 0.05,  min: 125 },
-          { from: 4000,   to: 24000,  type: 'per_value', rate: 0.03,  min: 600 },
-          { from: 24000,  to: 64000,  type: 'per_value', rate: 0.015, min: 600 },
-          { from: 64000,  to: 124000, type: 'per_value', rate: 0.01,  min: 600 },
-          { from: 124000, to: 200000, type: 'per_value', rate: 0.006, min: 456 },
-          { from: 200000, to: null,   type: 'per_value', rate: 0.005 }, // Sin mínimo — verificado
+          { from: 0, to: 50, type: 'fixed', amount: 200 },
+          { from: 550, to: 1550, type: 'per_unit', rate: 0.06 },
+          { from: 1550, to: 6550, type: 'per_unit', rate: 0.05 },
+          { from: 6550, to: null, type: 'per_unit', rate: 0.05 },
         ],
+        calculation_metadata: { estimate_formula: 'MIRROR_SUPERVISION' },
         sort_order: 9,
-        notes: 'Progresiva sobre CIF en HNL (CIF_USD × tipo_cambio). Sin mínimo en tramo 7 (verificado). Resultado HNL → USD.',
+        notes:
+          'Estimado: usa exactamente el total de Supervisión y Registro Aduanal (I25), calculado por KG.',
       },
 
       // ── 10. Honorarios Profesionales ──
-      // Idéntica tabla a Manejo de Mercadería.
-      // Verificado: CIF LPS L351,997.14 → L4,140.9857 → $153.35 USD (TC L27.004)
+      // Tabla progresiva sobre CIF HNL + 2% del ISV calculado en el escenario.
       {
         customs_agent_tariff_id: tarifaAgente.id,
         name: 'Honorarios Profesionales',
@@ -674,22 +733,21 @@ async function main() {
         calculation_type: CalculationType.RANGE_VALUE,
         currency_id: hnl.id,
         tariff_ranges: [
-          { from: 0,      to: 1500,   type: 'fixed',     amount: 1000 },
-          { from: 1500,   to: 4000,   type: 'per_value', rate: 0.05,  min: 125 },
-          { from: 4000,   to: 24000,  type: 'per_value', rate: 0.03,  min: 600 },
-          { from: 24000,  to: 64000,  type: 'per_value', rate: 0.015, min: 600 },
-          { from: 64000,  to: 124000, type: 'per_value', rate: 0.01,  min: 600 },
+          { from: 0, to: 1500, type: 'fixed', amount: 1000 },
+          { from: 1500, to: 4000, type: 'per_value', rate: 0.05, min: 125 },
+          { from: 4000, to: 24000, type: 'per_value', rate: 0.03, min: 600 },
+          { from: 24000, to: 64000, type: 'per_value', rate: 0.015, min: 600 },
+          { from: 64000, to: 124000, type: 'per_value', rate: 0.01, min: 600 },
           { from: 124000, to: 200000, type: 'per_value', rate: 0.006, min: 456 },
-          { from: 200000, to: null,   type: 'per_value', rate: 0.005 }, // Sin mínimo — verificado
+          { from: 200000, to: null, type: 'per_value', rate: 0.005 }, // Sin mínimo — verificado
         ],
+        calculation_metadata: { isv_surcharge_percentage: 0.02 },
         sort_order: 10,
-        notes: 'Progresiva sobre CIF en HNL. Sin mínimo en tramo 7. Verificado: CIF LPS 351,997.14 → L4,140.9857.',
+        notes:
+          'Tarifa progresiva sobre CIF en HNL más el 2% del ISV del escenario. Resultado en HNL → USD con el tipo de cambio de la cotización.',
       },
 
-      // ── 11. Almacenaje ──
-      // Progresiva por KG. Resultado en HNL → motor convierte a USD.
-      // Tramo 1: ≤50 KG → L1,400 fijo
-      // Tramo 2: >50 KG → L1,400 + (kg-50) × L50
+      // ── 11. Almacenaje estimado ──
       {
         customs_agent_tariff_id: tarifaAgente.id,
         name: 'Almacenaje',
@@ -697,21 +755,28 @@ async function main() {
         calculation_type: CalculationType.RANGE_KG,
         currency_id: hnl.id,
         tariff_ranges: [
-          { from: 0,  to: 50,   type: 'fixed',    amount: 1400 },
-          { from: 50, to: null, type: 'base_plus', base: 1400, rate: 50, base_from: 50 },
+          { from: 0, to: 100, type: 'fixed', amount: 1000 },
+          { from: 100, to: 300, type: 'fixed', amount: 1800 },
+          { from: 300, to: 800, type: 'fixed', amount: 3400 },
+          { from: 800, to: null, type: 'fixed', amount: 5500 },
         ],
+        calculation_metadata: {
+          estimate_formula: 'GUNERA_WEIGHT_BANDS',
+          days_included: 7,
+          destination_scope: ['TGU', 'SPS'],
+          bands: [
+            { max_kg: 100, amount_hnl: 1000, label: 'Hasta 100 kg' },
+            { max_kg: 300, amount_hnl: 1800, label: '101–300 kg' },
+            { max_kg: 800, amount_hnl: 3400, label: '301–800 kg' },
+            { max_kg: null, amount_hnl: 5500, label: 'Más de 800 kg' },
+          ],
+        },
         sort_order: 11,
-        notes: '≤50 KG: L1,400 fijo. >50 KG: L1,400 + (kg-50)×L50. Resultado HNL → USD.',
+        notes:
+          'Estimado provisional por rangos de peso, basado en facturas de Gunera en TGU; se aplica el mismo rango a SPS mientras se reúnen más datos. El monto incluye los primeros 7 días de almacenaje, según proceso confirmado por Operaciones. Los días extra no están incluidos en este estimado.',
       },
 
-      // ── 12. Flete Terrestre / Movimiento a Bodega ──
-      // Progresiva por KG con bloques de 10 KG sobre el exceso de 300 KG.
-      // Resultado en HNL → motor convierte a USD.
-      // Tramo 1: ≤300 KG → L1,200 fijo
-      // Tramo 2: >300 KG → L1,200 + CEIL((kg-300)/10) × L50
-      //
-      // La función CEIL por bloques de 10 se implementa en el motor.
-      // En tariff_ranges lo expresamos como rate=50 con block_size=10.
+      // ── 12. Flete Terrestre estimado por unidad local ──
       {
         customs_agent_tariff_id: tarifaAgente.id,
         name: 'Flete Terrestre',
@@ -719,11 +784,26 @@ async function main() {
         calculation_type: CalculationType.RANGE_KG,
         currency_id: hnl.id,
         tariff_ranges: [
-          { from: 0,   to: 300,  type: 'fixed',       amount: 1200 },
-          { from: 300, to: null, type: 'block_ceil',   base: 1200, rate: 50, block_size: 10, base_from: 300 },
+          { from: 0, to: 100, type: 'fixed', amount: 550 },
+          { from: 100, to: 300, type: 'fixed', amount: 1600 },
+          { from: 300, to: 800, type: 'fixed', amount: 2500 },
+          { from: 800, to: 1500, type: 'fixed', amount: 3000 },
+          { from: 1500, to: null, type: 'fixed', amount: 5750 },
         ],
+        calculation_metadata: {
+          estimate_formula: 'GUNERA_WEIGHT_BANDS',
+          destination_scope: ['TGU', 'SPS'],
+          bands: [
+            { max_kg: 100, amount_hnl: 550, label: 'Hasta 100 kg' },
+            { max_kg: 300, amount_hnl: 1600, label: '101–300 kg' },
+            { max_kg: 800, amount_hnl: 2500, label: '301–800 kg' },
+            { max_kg: 1500, amount_hnl: 3000, label: '801–1,500 kg' },
+            { max_kg: null, amount_hnl: 5750, label: 'Más de 1,500 kg' },
+          ],
+        },
         sort_order: 12,
-        notes: '≤300 KG: L1,200 fijo. >300 KG: L1,200 + CEIL((kg-300)/10)×L50. Resultado HNL → USD.',
+        notes:
+          'Estimado provisional por rangos de peso, basado en facturas de Gunera para TGU; se aplica el mismo rango a SPS mientras se reúnen más datos. Los montos son aproximaciones por embarque, no un precio multiplicado por cada KG.',
       },
 
       // ── 13. ISV (Impuesto Sobre Ventas) ──
@@ -740,7 +820,8 @@ async function main() {
         rate_percentage: 0.15,
         sort_order: 13,
         is_tax: true, // Impuesto de paso: se muestra en el desglose, no se suma al total_cost.
-        notes: 'ISV = CIF_USD × 15%. Base: CIF en USD, resultado en USD. Verificado: CIF $13,035 → $1,955.25.',
+        notes:
+          'ISV = CIF_USD × 15%. Base: CIF en USD, resultado en USD. Verificado: CIF $13,035 → $1,955.25.',
       },
     ],
   })

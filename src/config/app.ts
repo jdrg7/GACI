@@ -10,9 +10,11 @@ import { generalLimiter } from '../middlewares/rate-limiter'
 import { sendSuccess } from '../shared/utils/response'
 import authRoutes from '../modules/auth/auth.routes'
 import usersRoutes from '../modules/users/users.routes'
+import rolesRoutes from '../modules/roles/roles.routes'
 import masterDataRoutes from '../modules/master-data/master-data.routes'
 import tariffsRoutes from '../modules/tariffs/tariffs.routes'
 import quotationsRoutes from '../modules/quotations/quotations.routes'
+import helpRoutes from '../modules/help/help.routes'
 
 export function createApp(): Express {
   const app = express()
@@ -41,9 +43,11 @@ export function createApp(): Express {
 
   app.use('/api/auth', authRoutes)
   app.use('/api/users', usersRoutes)
+  app.use('/api/roles', rolesRoutes)
   app.use('/api/master-data', masterDataRoutes)
   app.use('/api/tariffs', tariffsRoutes)
   app.use('/api/quotations', quotationsRoutes)
+  app.use('/api/help', helpRoutes)
 
   app.use((_req, res) => {
     res.status(404).json({

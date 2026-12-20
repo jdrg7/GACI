@@ -1,4 +1,4 @@
-import type { ExchangeRate } from '@prisma/client'
+import { ExchangeRateSource, type ExchangeRate } from '@prisma/client'
 import { prisma } from '../../../config/database'
 import { NotFoundError, ValidationError } from '../../../shared/errors'
 import { getPagination, buildPaginationMeta } from '../../../shared/utils/paginate'
@@ -19,7 +19,7 @@ async function resolveCurrencyId(code: string): Promise<string> {
 
 export async function listExchangeRates(
   query: ListExchangeRatesQuery,
-): Promise<PaginatedResult<ExchangeRate>> {
+): Promise<PaginatedResult<ExchangeRate & { created_by_name: string; updated_by_name: string | null }>> {
   const { skip, take, page, limit } = getPagination(query)
 
   const [fromId, toId] = await Promise.all([
@@ -40,10 +40,27 @@ export async function listExchangeRates(
       : {}),
   }
 
-  const [data, total] = await Promise.all([
+  const [rates, total] = await Promise.all([
     prisma.exchangeRate.findMany({ where, skip, take, orderBy: { date: 'desc' } }),
     prisma.exchangeRate.count({ where }),
   ])
+
+  const actorIds = [...new Set(rates.flatMap((rate) => [rate.created_by, rate.updated_by]).filter((id): id is string => Boolean(id)))]
+  const actors = actorIds.length
+    ? await prisma.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, full_name: true } })
+    : []
+  const actorNames = new Map(actors.map((actor) => [actor.id, actor.full_name]))
+  const data = rates.map((rate) => ({
+    ...rate,
+    created_by_name: rate.created_by
+      ? actorNames.get(rate.created_by) ?? 'Usuario no disponible'
+      : rate.source === ExchangeRateSource.BCH ? 'Sistema (BCH)' : 'Sistema',
+    updated_by_name: rate.updated_by
+      ? actorNames.get(rate.updated_by) ?? 'Usuario no disponible'
+      : rate.source === ExchangeRateSource.BCH && rate.updated_at.getTime() > rate.created_at.getTime()
+        ? 'Sistema (BCH)'
+        : null,
+  }))
 
   return { data, meta: buildPaginationMeta(total, page, limit) }
 }
@@ -88,6 +105,7 @@ export async function createExchangeRate(
       rate: input.rate,
       date: input.date,
       created_by: createdBy,
+      source: input.source,
     },
   })
 }
