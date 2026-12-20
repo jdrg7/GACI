@@ -47,10 +47,10 @@ enum Permission {
   QUOTATION_VIEW
   QUOTATION_EDIT
   QUOTATION_CHANGE_STATE
-  QUOTATION_CREATE_DRAFT    // Solo crear borradores (sin OPP)
-  QUOTATION_VIEW_OPP        // Ver número de OPP
+  QUOTATION_CREATE_DRAFT // Solo crear borradores (sin OPP)
+  QUOTATION_VIEW_OPP // Ver número de OPP
   QUOTATION_EDIT_AFTER_SENT // Modificar desde ENVIADA (solo Admin con justificación)
-  QUOTATION_COMPARE         // Ver vista comparativa por OPP
+  QUOTATION_COMPARE // Ver vista comparativa por OPP
 
   // Datos Maestros
   MASTER_DATA_VIEW
@@ -89,31 +89,37 @@ enum TransportType {
 }
 
 enum CalculationType {
-  FIXED        // Monto fijo en la moneda del componente
-  PER_KG       // Tarifa directa por kilogramo
-  PER_LB       // Tarifa directa por libra
-  PER_CFT      // Tarifa directa por pie cúbico
-  PER_VALUE    // Porcentaje directo sobre un valor base (ej: ISV = CIF × 15%)
-  MAX_OF       // MAX(base × rate, minimum) — ej: Security, Screening, Delivery PFI
-  RANGE_KG     // Progresivo acumulativo por tramos de KG
-               //   tariff_ranges: [{ from, to, type: "fixed"|"per_unit", amount?, rate? }]
-               //   Usado en: Supervisión/Registro, Almacenaje, Flete Terrestre
-  RANGE_LB     // Progresivo acumulativo por tramos de LB
-               //   tariff_ranges: [{ from, to, type: "fixed"|"base_plus", amount?, base?, rate?, base_from? }]
-               //   Usado en: Pick Up & Delivery marítimo
-  RANGE_CFT    // Progresivo acumulativo por tramos de CFT (reservado para expansión)
-  RANGE_VALUE  // Progresivo acumulativo por tramos sobre valor monetario (HNL)
-               //   tariff_ranges: [{ from, to, type: "fixed"|"per_value", amount?, rate?, min? }]
-               //   Base: CIF_USD × exchange_rate = CIF_HNL
-               //   Resultado en HNL → se convierte a USD al guardar
-               //   Usado en: Honorarios Profesionales, Manejo de Mercadería
+  FIXED // Monto fijo en la moneda del componente
+  PER_KG // Tarifa directa por kilogramo
+  PER_LB // Tarifa directa por libra
+  PER_CFT // Tarifa directa por pie cúbico
+  PER_VALUE // Porcentaje directo sobre un valor base (ej: ISV = CIF × 15%)
+  MAX_OF // MAX(base × rate, minimum) — ej: Security, Screening, Delivery PFI
+  RANGE_KG // Progresivo acumulativo por tramos de KG
+  //   tariff_ranges: [{ from, to, type: "fixed"|"per_unit", amount?, rate? }]
+  //   Usado en: Supervisión/Registro, Almacenaje, Flete Terrestre
+  RANGE_LB // Progresivo acumulativo por tramos de LB
+  //   tariff_ranges: [{ from, to, type: "fixed"|"base_plus", amount?, base?, rate?, base_from? }]
+  //   Usado en: Pick Up & Delivery marítimo
+  RANGE_CFT // Progresivo acumulativo por tramos de CFT (reservado para expansión)
+  RANGE_VALUE // Progresivo acumulativo por tramos sobre valor monetario (HNL)
+  //   tariff_ranges: [{ from, to, type: "fixed"|"per_value", amount?, rate?, min? }]
+  //   Base: CIF_USD × exchange_rate = CIF_HNL
+  //   Resultado en HNL → se convierte a USD al guardar
+  //   Usado en: Honorarios Profesionales, Manejo de Mercadería
 }
 
 enum CostCategory {
-  CONSOLIDATOR        // Costos del consolidador (flete internacional PFI)
-  CUSTOMS_AGENT       // Costos del agente aduanero (gestión local completa + ISV)
-  INSURANCE           // Seguro (FOB × 0.35%)
+  CONSOLIDATOR // Costos del consolidador (flete internacional PFI)
+  CUSTOMS_AGENT // Costos del agente aduanero (gestión local completa + ISV)
+  INSURANCE // Seguro (FOB × 0.35%)
   OTHER_INTERNATIONAL // Otros gastos internacionales (campo libre)
+}
+
+enum ExchangeRateSource {
+  MANUAL
+  BCH
+  EXTERNAL
 }
 
 // Unidad base para un componente MAX_OF (el único CalculationType cuya unidad
@@ -136,29 +142,66 @@ enum ServiceLevel {
 // ============================================================
 
 model User {
-  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  email         String    @unique @db.VarChar(255)
-  password_hash String    @db.VarChar(255)
-  full_name     String    @db.VarChar(255)
-  role          Role
-  is_active     Boolean   @default(true)
-  deleted_at    DateTime?
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email          String    @unique @db.VarChar(255)
+  password_hash  String    @db.VarChar(255)
+  full_name      String    @db.VarChar(255)
+  role           Role
+  access_role_id String    @db.Uuid
+  is_active      Boolean   @default(true)
+  deleted_at     DateTime?
 
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
   // Relaciones
   extra_permissions UserPermission[]
+  access_role       AccessRole          @relation(fields: [access_role_id], references: [id], onDelete: Restrict)
   refresh_tokens    RefreshToken[]
-  quotations        Quotation[]        @relation("QuotationResponsible")
+  quotations        Quotation[]         @relation("QuotationResponsible")
   audit_state       AuditStateChange[]
   audit_data        AuditDataChange[]
   uploaded_docs     QuotationDocument[]
 
   @@index([email])
   @@index([role, is_active])
+  @@index([access_role_id, is_active])
   @@index([deleted_at])
   @@map("user")
+}
+
+// Roles configurables; base_role conserva reglas de negocio históricas como
+// el alcance de cotizaciones del equipo comercial.
+model AccessRole {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code        String  @unique @db.VarChar(50)
+  name        String  @db.VarChar(100)
+  description String? @db.VarChar(500)
+  base_role   Role
+  is_system   Boolean @default(false)
+  is_active   Boolean @default(true)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  users       User[]
+  permissions AccessRolePermission[]
+
+  @@index([base_role, is_active])
+  @@map("access_role")
+}
+
+model AccessRolePermission {
+  id             String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  access_role_id String     @db.Uuid
+  permission     Permission
+  granted_at     DateTime   @default(now())
+
+  access_role AccessRole @relation(fields: [access_role_id], references: [id], onDelete: Cascade)
+
+  @@unique([access_role_id, permission])
+  @@index([access_role_id])
+  @@map("access_role_permission")
 }
 
 // Permisos extra por usuario, sumados sobre los del rol base
@@ -205,7 +248,7 @@ model RefreshToken {
 
 model Country {
   id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  code        String  @unique @db.VarChar(3)  // ISO 3166-1 alpha-2: HN, GT, SV, CR, PA, NI, EC
+  code        String  @unique @db.VarChar(3) // ISO 3166-1 alpha-2: HN, GT, SV, CR, PA, NI, EC
   name        String  @db.VarChar(100)
   currency_id String  @db.Uuid
   is_active   Boolean @default(true)
@@ -227,7 +270,7 @@ model Country {
 
 model Currency {
   id     String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  code   String @unique @db.VarChar(3)  // ISO 4217: USD, HNL, GTQ, CRC, PAB, NIO
+  code   String @unique @db.VarChar(3) // ISO 4217: USD, HNL, GTQ, CRC, PAB, NIO
   name   String @db.VarChar(100)
   symbol String @db.VarChar(5)
 
@@ -247,18 +290,21 @@ model Currency {
 // Cada cotización congela la tasa del día en que se crea.
 // Si la tasa del día no existe, el sistema usa la más reciente disponible.
 model ExchangeRate {
-  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  from_currency_id String   @db.Uuid
-  to_currency_id   String   @db.Uuid
-  rate             Decimal  @db.Decimal(18, 6)
-  date             DateTime @db.Date
+  id               String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  from_currency_id String             @db.Uuid
+  to_currency_id   String             @db.Uuid
+  rate             Decimal            @db.Decimal(18, 6)
+  date             DateTime           @db.Date
+  source           ExchangeRateSource @default(MANUAL)
 
   created_at DateTime @default(now())
-  created_by String   @db.Uuid // user_id — sin FK intencional (tabla de referencia histórica)
+  created_by String?  @db.Uuid // Usuario que la registró; null si la creó la sincronización BCH
+  updated_at DateTime @default(now()) @updatedAt
+  updated_by String?  @db.Uuid // Usuario que la modificó; null si la última actualización fue automática
 
   // Relaciones
   from_currency Currency @relation("ExchangeRateFrom", fields: [from_currency_id], references: [id])
-  to_currency   Currency @relation("ExchangeRateTo",   fields: [to_currency_id],   references: [id])
+  to_currency   Currency @relation("ExchangeRateTo", fields: [to_currency_id], references: [id])
 
   @@unique([from_currency_id, to_currency_id, date])
   @@index([from_currency_id, to_currency_id, date])
@@ -272,7 +318,7 @@ model ExchangeRate {
 model Client {
   id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name       String    @db.VarChar(255)
-  tax_id     String?   @db.VarChar(50)  // RTN en Honduras, NIT en Guatemala, etc.
+  tax_id     String?   @db.VarChar(50) // RTN en Honduras, NIT en Guatemala, etc.
   email      String?   @db.VarChar(255)
   phone      String?   @db.VarChar(50)
   address    String?   @db.Text
@@ -322,7 +368,7 @@ model Product {
   weight_kg    Decimal   @db.Decimal(10, 3) // Peso base del catálogo en KG
   weight_lb    Decimal   @db.Decimal(10, 3) // weight_kg × 2.2046 — almacenado para evitar recalcular
   volume_cft   Decimal   @db.Decimal(12, 6) // Volumen base del catálogo en CFT
-  customs_code String?   @db.VarChar(50)    // Código arancelario / aduanero
+  customs_code String?   @db.VarChar(50) // Código arancelario / aduanero
   is_active    Boolean   @default(true)
   deleted_at   DateTime?
 
@@ -458,7 +504,7 @@ model ConsolidatorTariff {
   transport_type  TransportType
   name            String        @db.VarChar(255) // Ej: "PFI Aéreo Honduras 2026"
   valid_from      DateTime      @db.Date
-  valid_until     DateTime?     @db.Date         // NULL = vigente indefinidamente
+  valid_until     DateTime?     @db.Date // NULL = vigente indefinidamente
   notes           String?       @db.Text
   is_active       Boolean       @default(true)
 
@@ -468,11 +514,11 @@ model ConsolidatorTariff {
 
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
-  created_by String   @db.Uuid  // user_id — sin FK (tabla de referencia)
+  created_by String   @db.Uuid // user_id — sin FK (tabla de referencia)
 
   // Relaciones
   consolidator Consolidator                  @relation(fields: [consolidator_id], references: [id])
-  country      Country                       @relation(fields: [country_id],       references: [id])
+  country      Country                       @relation(fields: [country_id], references: [id])
   components   ConsolidatorTariffComponent[]
   quotations   Quotation[]
   scenarios    QuotationScenario[]
@@ -483,11 +529,11 @@ model ConsolidatorTariff {
 }
 
 model ConsolidatorTariffComponent {
-  id                    String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  consolidator_tariff_id String         @db.Uuid
-  name                  String          @db.VarChar(255) // "Air Freight", "Fuel Surcharge", etc.
-  calculation_type      CalculationType
-  currency_id           String          @db.Uuid         // Moneda del componente (siempre USD para PFI)
+  id                     String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  consolidator_tariff_id String          @db.Uuid
+  name                   String          @db.VarChar(255) // "Air Freight", "Fuel Surcharge", etc.
+  calculation_type       CalculationType
+  currency_id            String          @db.Uuid // Moneda del componente (siempre USD para PFI)
 
   // Valores según CalculationType:
   //
@@ -497,13 +543,13 @@ model ConsolidatorTariffComponent {
   //   PER_VALUE: rate_percentage (sobre FOB o CIF en USD)
   //   RANGE_*:   tariff_ranges (JSON con estructura documentada arriba)
   //
-  fixed_amount    Decimal? @db.Decimal(12, 4)
-  rate_per_unit   Decimal? @db.Decimal(12, 6) // Para MAX_OF y PER_KG/LB/CFT directos
-  rate_percentage Decimal? @db.Decimal(8, 6)  // Para PER_VALUE
-  minimum_amount  Decimal? @db.Decimal(12, 4) // Para MAX_OF
-  maximum_amount  Decimal? @db.Decimal(12, 4) // Límite superior si aplica (no usado en PFI actual)
-  tariff_ranges   Json?                        // Para RANGE_KG, RANGE_LB, RANGE_CFT, RANGE_VALUE
-  basis_unit      TariffBasis?                 // Requerido solo para MAX_OF de una sola base (kg/lb/cft)
+  fixed_amount    Decimal?     @db.Decimal(12, 4)
+  rate_per_unit   Decimal?     @db.Decimal(12, 6) // Para MAX_OF y PER_KG/LB/CFT directos
+  rate_percentage Decimal?     @db.Decimal(8, 6) // Para PER_VALUE
+  minimum_amount  Decimal?     @db.Decimal(12, 4) // Para MAX_OF
+  maximum_amount  Decimal?     @db.Decimal(12, 4) // Límite superior si aplica (no usado en PFI actual)
+  tariff_ranges   Json? // Para RANGE_KG, RANGE_LB, RANGE_CFT, RANGE_VALUE
+  basis_unit      TariffBasis? // Requerido solo para MAX_OF de una sola base (kg/lb/cft)
 
   // MAX_OF multi-base: el componente cobra el MAYOR entre varias bases candidatas,
   // cada una con su tarifa y mínimo — [{ basis: 'CFT'|'LB'|'KG'|'VOL_KG'|'VOL_LB', rate, minimum? }].
@@ -543,7 +589,7 @@ model CustomsAgentTariff {
 
   // Relaciones
   customs_agent CustomsAgent                  @relation(fields: [customs_agent_id], references: [id])
-  country       Country                       @relation(fields: [country_id],       references: [id])
+  country       Country                       @relation(fields: [country_id], references: [id])
   components    CustomsAgentTariffComponent[]
   quotations    Quotation[]
 
@@ -560,18 +606,19 @@ model CustomsAgentTariffComponent {
   //           "Examen Preliminar", "Fotocopias", "Llenado DUCA", "Llenado DI",
   //           "Honorarios Profesionales", "Supervisión y Registro",
   //           "Manejo de Mercadería", "Almacenaje", "Flete Terrestre", "ISV"
-  category                CostCategory    // Siempre CUSTOMS_AGENT para este modelo
+  category                CostCategory // Siempre CUSTOMS_AGENT para este modelo
   calculation_type        CalculationType
   currency_id             String          @db.Uuid // HNL para la mayoría; USD para ISV
 
   // Mismos campos de valor que ConsolidatorTariffComponent
-  fixed_amount    Decimal? @db.Decimal(12, 4)
-  rate_per_unit   Decimal? @db.Decimal(12, 6)
-  rate_percentage Decimal? @db.Decimal(8, 6)
-  minimum_amount  Decimal? @db.Decimal(12, 4)
-  maximum_amount  Decimal? @db.Decimal(12, 4)
-  tariff_ranges   Json?
-  basis_unit      TariffBasis? // Requerido solo para MAX_OF (kg/lb/cft)
+  fixed_amount         Decimal?     @db.Decimal(12, 4)
+  rate_per_unit        Decimal?     @db.Decimal(12, 6)
+  rate_percentage      Decimal?     @db.Decimal(8, 6)
+  minimum_amount       Decimal?     @db.Decimal(12, 4)
+  maximum_amount       Decimal?     @db.Decimal(12, 4)
+  tariff_ranges        Json?
+  basis_unit           TariffBasis? // Requerido solo para MAX_OF (kg/lb/cft)
+  calculation_metadata Json? // Parámetros de fórmulas estimadas específicas del agente aduanero
 
   sort_order  Int     @default(0)
   notes       String? @db.Text
@@ -596,30 +643,30 @@ model CustomsAgentTariffComponent {
 
 model Quotation {
   id               String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  reference_number String          @unique @db.VarChar(50)  // Autogenerado: GACI-2026-0001
-  opportunity_id   Int?                                      // Número OPP ConnectWise (manual, sin integración)
+  reference_number String          @unique @db.VarChar(50) // Autogenerado: GACI-2026-0001
+  opportunity_id   Int? // Número OPP ConnectWise (manual, sin integración)
   status           QuotationStatus @default(BORRADOR)
 
   // Modo de transporte ELEGIDO. La cotización calcula todos los modos disponibles
   // (QuotationScenario); los totales de abajo reflejan el escenario elegido.
-  transport_type   TransportType
+  transport_type TransportType
 
   // Nivel de servicio del consolidador (Regular/Priority). Solo cambia el escenario aéreo.
-  service_level    ServiceLevel    @default(REGULAR)
+  service_level ServiceLevel @default(REGULAR)
 
   // false = el escenario elegido es el más barato por defecto; true = lo eligió el comercial.
-  scenario_chosen  Boolean         @default(false)
+  scenario_chosen Boolean @default(false)
 
   // Entidades seleccionadas
-  client_id         String @db.Uuid
-  country_id        String @db.Uuid
-  consolidator_id   String @db.Uuid
-  customs_agent_id  String @db.Uuid
+  client_id        String @db.Uuid
+  country_id       String @db.Uuid
+  consolidator_id  String @db.Uuid
+  customs_agent_id String @db.Uuid
 
   // IDs de tarifa vigente al momento de crear — congelados
   // Los valores detallados están en QuotationCostDetail con snapshot completo
-  consolidator_tariff_id    String @db.Uuid
-  customs_agent_tariff_id   String @db.Uuid
+  consolidator_tariff_id  String @db.Uuid
+  customs_agent_tariff_id String @db.Uuid
 
   // Pallet opcional
   pallet_id String? @db.Uuid
@@ -627,7 +674,7 @@ model Quotation {
   // Tipo de cambio congelado al momento de crear la cotización
   // Se usa para convertir todos los costos HNL → USD en esta cotización
   exchange_rate      Decimal  @db.Decimal(18, 6) // Tasa USD→HNL usada
-  exchange_rate_date DateTime @db.Date            // Fecha de la tasa
+  exchange_rate_date DateTime @db.Date // Fecha de la tasa
 
   // Totales físicos calculados a partir de QuotationProduct
   total_weight_kg  Decimal @db.Decimal(10, 3)
@@ -638,7 +685,7 @@ model Quotation {
   // El desglose completo está en QuotationCostDetail
   fob                       Decimal @db.Decimal(14, 4) // Suma de fob_total de todos los productos
   insurance                 Decimal @db.Decimal(14, 4) // FOB × 0.0035
-  other_international_costs Decimal @db.Decimal(14, 4) @default(0)
+  other_international_costs Decimal @default(0) @db.Decimal(14, 4)
   subtotal_consolidator     Decimal @db.Decimal(14, 4) // Suma de costos PFI en USD
   cif                       Decimal @db.Decimal(14, 4) // FOB + subtotal_consolidator + insurance + other
   subtotal_customs_agent    Decimal @db.Decimal(14, 4) // Suma de costos agente en USD (incluye ISV)
@@ -674,13 +721,13 @@ model Quotation {
   updated_at DateTime @updatedAt
 
   // Relaciones
-  client               Client             @relation(fields: [client_id],                references: [id])
-  country              Country            @relation(fields: [country_id],               references: [id])
-  consolidator         Consolidator       @relation(fields: [consolidator_id],          references: [id])
-  customs_agent        CustomsAgent       @relation(fields: [customs_agent_id],         references: [id])
-  consolidator_tariff  ConsolidatorTariff @relation(fields: [consolidator_tariff_id],   references: [id])
-  customs_agent_tariff CustomsAgentTariff @relation(fields: [customs_agent_tariff_id],  references: [id])
-  pallet               Pallet?            @relation(fields: [pallet_id],                references: [id])
+  client               Client             @relation(fields: [client_id], references: [id])
+  country              Country            @relation(fields: [country_id], references: [id])
+  consolidator         Consolidator       @relation(fields: [consolidator_id], references: [id])
+  customs_agent        CustomsAgent       @relation(fields: [customs_agent_id], references: [id])
+  consolidator_tariff  ConsolidatorTariff @relation(fields: [consolidator_tariff_id], references: [id])
+  customs_agent_tariff CustomsAgentTariff @relation(fields: [customs_agent_tariff_id], references: [id])
+  pallet               Pallet?            @relation(fields: [pallet_id], references: [id])
   responsible_user     User               @relation("QuotationResponsible", fields: [responsible_user_id], references: [id])
 
   products            QuotationProduct[]
@@ -708,6 +755,11 @@ model QuotationProduct {
   product_id   String @db.Uuid
   quantity     Int
 
+  // Medidas recibidas del proveedor, por unidad y en pulgadas.
+  length_in Decimal? @db.Decimal(10, 3)
+  width_in  Decimal? @db.Decimal(10, 3)
+  height_in Decimal? @db.Decimal(10, 3)
+
   // Override opcional de medidas para esta operación específica.
   // Si son NULL → se usan los valores del catálogo (product.weight_kg, etc.)
   weight_kg_override  Decimal? @db.Decimal(10, 3)
@@ -728,7 +780,7 @@ model QuotationProduct {
 
   // Relaciones
   quotation Quotation @relation(fields: [quotation_id], references: [id])
-  product   Product   @relation(fields: [product_id],   references: [id])
+  product   Product   @relation(fields: [product_id], references: [id])
 
   @@unique([quotation_id, product_id])
   @@index([quotation_id])
@@ -806,12 +858,12 @@ model QuotationCostDetail {
 
   // Valores del cálculo
   original_amount   Decimal  @db.Decimal(14, 4) // Monto en la moneda original del componente
-  original_currency String   @db.VarChar(3)     // "USD" o "HNL"
-  exchange_rate     Decimal? @db.Decimal(18, 6)  // Tasa usada si original_currency = "HNL"
-  amount_usd        Decimal  @db.Decimal(14, 4)  // Monto final en USD (moneda base del sistema)
+  original_currency String   @db.VarChar(3) // "USD" o "HNL"
+  exchange_rate     Decimal? @db.Decimal(18, 6) // Tasa usada si original_currency = "HNL"
+  amount_usd        Decimal  @db.Decimal(14, 4) // Monto final en USD (moneda base del sistema)
 
   // Base del cálculo (para auditoría)
-  calculation_basis String?  @db.VarChar(50)   // "KG", "LB", "CFT", "CIF_USD", "CIF_HNL", "FOB"
+  calculation_basis String?  @db.VarChar(50) // "KG", "LB", "CFT", "CIF_USD", "CIF_HNL", "FOB"
   basis_value       Decimal? @db.Decimal(14, 4) // Valor numérico de la base
 
   // Override manual (el usuario puede sobreescribir un cálculo con justificación)
@@ -847,13 +899,13 @@ model AuditStateChange {
   to_status    QuotationStatus
   changed_by   String          @db.Uuid
   changed_at   DateTime        @default(now())
-  reason       String?         @db.Text   // Obligatorio en transiciones que lo requieran
+  reason       String?         @db.Text // Obligatorio en transiciones que lo requieran
   ip_address   String?         @db.VarChar(45)
   user_agent   String?         @db.Text
 
   // Relaciones
   quotation Quotation @relation(fields: [quotation_id], references: [id])
-  user      User      @relation(fields: [changed_by],   references: [id])
+  user      User      @relation(fields: [changed_by], references: [id])
 
   @@index([quotation_id, changed_at])
   @@index([changed_by, changed_at])
@@ -864,16 +916,16 @@ model AuditDataChange {
   id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   quotation_id String   @db.Uuid
   field_name   String   @db.VarChar(100) // Campo modificado
-  old_value    String?  @db.Text         // Valor anterior serializado
-  new_value    String   @db.Text         // Valor nuevo serializado
+  old_value    String?  @db.Text // Valor anterior serializado
+  new_value    String   @db.Text // Valor nuevo serializado
   changed_by   String   @db.Uuid
   changed_at   DateTime @default(now())
-  reason       String?  @db.Text         // Obligatorio si la cotización ya fue ENVIADA
+  reason       String?  @db.Text // Obligatorio si la cotización ya fue ENVIADA
   ip_address   String?  @db.VarChar(45)
 
   // Relaciones
   quotation Quotation @relation(fields: [quotation_id], references: [id])
-  user      User      @relation(fields: [changed_by],   references: [id])
+  user      User      @relation(fields: [changed_by], references: [id])
 
   @@index([quotation_id, changed_at])
   @@index([quotation_id, field_name])
@@ -890,7 +942,7 @@ model QuotationDocument {
   quotation_id  String   @db.Uuid
   name          String   @db.VarChar(255)
   document_type String   @db.VarChar(100) // "FACTURA", "POLIZA", "PFI_COTIZACION", "OTRO"
-  url           String   @db.Text          // URL en storage externo
+  url           String   @db.Text // URL en storage externo
   file_size_kb  Int?
   uploaded_by   String   @db.Uuid
   uploaded_at   DateTime @default(now())
@@ -898,7 +950,7 @@ model QuotationDocument {
 
   // Relaciones
   quotation     Quotation @relation(fields: [quotation_id], references: [id])
-  uploaded_user User      @relation(fields: [uploaded_by],  references: [id])
+  uploaded_user User      @relation(fields: [uploaded_by], references: [id])
 
   @@index([quotation_id])
   @@index([uploaded_by])

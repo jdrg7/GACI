@@ -130,6 +130,7 @@ export async function addComponent(
         notes: input.notes,
         is_optional: input.is_optional,
         is_tax: input.is_tax,
+        calculation_metadata: input.calculation_metadata as Prisma.InputJsonValue | undefined,
       }),
     },
   })
@@ -170,7 +171,11 @@ export async function updateComponent(
       basis_unit: input.basis_unit ?? null,
       is_optional: input.is_optional ?? false,
       is_tax: input.is_tax ?? false,
-      ...pickDefined({ sort_order: input.sort_order, notes: input.notes }),
+      ...pickDefined({
+        sort_order: input.sort_order,
+        notes: input.notes,
+        calculation_metadata: input.calculation_metadata as Prisma.InputJsonValue | undefined,
+      }),
     },
   })
 }

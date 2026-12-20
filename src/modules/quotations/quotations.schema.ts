@@ -5,6 +5,10 @@ import { baseListQuerySchema } from '../../shared/schemas/list-query.schema'
 const quotationProductSchema = z.object({
   product_id: z.string().uuid('Producto inválido'),
   quantity: z.number().int().positive('La cantidad debe ser mayor a 0'),
+  length_in: z.number().positive('El largo debe ser mayor a 0'),
+  width_in: z.number().positive('El ancho debe ser mayor a 0'),
+  height_in: z.number().positive('El alto debe ser mayor a 0'),
+  weight_lb: z.number().positive('El peso debe ser mayor a 0'),
   weight_kg_override: z.number().positive().optional(),
   weight_lb_override: z.number().positive().optional(),
   volume_cft_override: z.number().positive().optional(),

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ExchangeRateSource } from '@prisma/client'
 import { baseListQuerySchema } from '../../../shared/schemas/list-query.schema'
 
 const currencyCode = z
@@ -24,6 +25,7 @@ export const createExchangeRateSchema = z.object({
   to: currencyCode,
   rate: z.number().positive('La tasa debe ser mayor a 0'),
   date: z.coerce.date(),
+  source: z.enum([ExchangeRateSource.MANUAL, ExchangeRateSource.EXTERNAL]).default(ExchangeRateSource.MANUAL),
 })
 
 export type ListExchangeRatesQuery = z.infer<typeof listExchangeRatesQuerySchema>

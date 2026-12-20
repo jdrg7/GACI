@@ -16,6 +16,7 @@ export interface SafeUser {
   email: string
   full_name: string
   role: Role
+  access_role: { id: string; code: string; name: string }
   permissions: Permission[]
 }
 

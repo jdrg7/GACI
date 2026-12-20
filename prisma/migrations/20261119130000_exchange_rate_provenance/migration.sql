@@ -1,0 +1,7 @@
+CREATE TYPE "ExchangeRateSource" AS ENUM ('MANUAL', 'BCH', 'EXTERNAL');
+
+ALTER TABLE "exchange_rate"
+  ALTER COLUMN "created_by" DROP NOT NULL,
+  ADD COLUMN "source" "ExchangeRateSource" NOT NULL DEFAULT 'MANUAL',
+  ADD COLUMN "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ADD COLUMN "updated_by" UUID;

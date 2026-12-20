@@ -81,9 +81,11 @@ export async function changeState(req: Request, res: Response): Promise<void> {
 }
 
 export async function compare(req: Request, res: Response): Promise<void> {
+  const user = requireUser(req)
   const { opportunity_id } = req.query as unknown as CompareQuery
-  const quotations = await quotationsService.compareByOpportunity(opportunity_id)
-  sendSuccess(res, quotations)
+  const quotations = await quotationsService.compareByOpportunity(opportunity_id, user)
+  const canViewOpp = user.permissions.includes(Permission.QUOTATION_VIEW_OPP)
+  sendSuccess(res, quotations.map((quotation) => stripOpp(quotation, canViewOpp)))
 }
 
 export async function overrideCostDetail(req: Request, res: Response): Promise<void> {

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import bcrypt from 'bcrypt'
 import jwt from 'jsonwebtoken'
-import type { Permission, Role } from '@prisma/client'
+import type { AccessRole, Permission, Role } from '@prisma/client'
 import { prisma } from '../../config/database'
 import { env } from '../../config/env'
 import { AuthError } from '../../shared/errors'
@@ -45,7 +45,7 @@ async function issueRefreshToken(userId: string, meta: RequestMeta): Promise<str
 }
 
 function toSafeUser(
-  user: { id: string; email: string; full_name: string; role: Role },
+  user: { id: string; email: string; full_name: string; role: Role; access_role: Pick<AccessRole, 'id' | 'code' | 'name'> },
   permissions: Permission[],
 ): SafeUser {
   return {
@@ -53,6 +53,7 @@ function toSafeUser(
     email: user.email,
     full_name: user.full_name,
     role: user.role,
+    access_role: user.access_role,
     permissions,
   }
 }
@@ -64,7 +65,7 @@ export async function login(
   password: string,
   meta: RequestMeta,
 ): Promise<AuthResult> {
-  const user = await prisma.user.findUnique({ where: { email } })
+  const user = await prisma.user.findUnique({ where: { email }, include: { access_role: true } })
 
   if (!user || user.deleted_at || !user.is_active) {
     throw new AuthError(INVALID_CREDENTIALS_MESSAGE)
@@ -75,7 +76,7 @@ export async function login(
     throw new AuthError(INVALID_CREDENTIALS_MESSAGE)
   }
 
-  const permissions = await getEffectivePermissions(user.id, user.role)
+  const permissions = await getEffectivePermissions(user.id, user.role, user.access_role_id)
   const accessToken = signAccessToken(user.id, user.role, permissions)
   const refreshToken = await issueRefreshToken(user.id, meta)
 
@@ -106,12 +107,12 @@ export async function refresh(refreshTokenRaw: string, meta: RequestMeta): Promi
     throw new AuthError('Sesión inválida, vuelve a iniciar sesión')
   }
 
-  const user = await prisma.user.findUnique({ where: { id: payload.sub } })
+  const user = await prisma.user.findUnique({ where: { id: payload.sub }, include: { access_role: true } })
   if (!user || user.deleted_at || !user.is_active) {
     throw new AuthError('Sesión inválida, vuelve a iniciar sesión')
   }
 
-  const permissions = await getEffectivePermissions(user.id, user.role)
+  const permissions = await getEffectivePermissions(user.id, user.role, user.access_role_id)
   const accessToken = signAccessToken(user.id, user.role, permissions)
   const newRefreshToken = await issueRefreshToken(user.id, meta)
 
